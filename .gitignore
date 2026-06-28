@@ -1,0 +1,26 @@
+# Binaries
+/bin/
+*.exe
+*.exe~
+*.out
+
+# Test artifacts
+*.test
+
+# Runtime data / SQLite files
+*.db
+*.db-wal
+*.db-shm
+/data/
+
+# Env
+.env
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Never commit the task brief
+BRIEF_*.md
