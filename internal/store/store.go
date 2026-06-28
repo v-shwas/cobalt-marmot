@@ -14,12 +14,26 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 
 	_ "modernc.org/sqlite" // pure-Go SQLite driver, no cgo required
 )
+
+// durabilityPragmas are applied on every connection. They are the heart of the
+// crash-durability guarantee:
+//
+//	journal_mode=WAL   crash-safe write-ahead log (persists in the file once set)
+//	synchronous=FULL   fsync on every commit AND checkpoint — survive kill -9
+//	                   with zero committed-data loss (throughput traded for safety)
+//	foreign_keys=ON    enforce referential integrity
+//	busy_timeout=5000  wait up to 5s for a lock instead of erroring immediately
+var durabilityPragmas = []string{
+	"PRAGMA journal_mode=WAL",
+	"PRAGMA synchronous=FULL",
+	"PRAGMA foreign_keys=ON",
+	"PRAGMA busy_timeout=5000",
+}
 
 // ErrIdemConflict is returned when an idempotency key is reused with a
 // different request payload. The caller maps this to HTTP 409.
@@ -62,23 +76,27 @@ func Open(path string) (*Store, error) {
 		}
 	}
 
-	dsn := "file:" + path + "?" + url.Values{
-		"_pragma": {
-			"journal_mode(WAL)",
-			"synchronous(FULL)",
-			"foreign_keys(ON)",
-			"busy_timeout(5000)",
-		},
-	}.Encode()
-
-	db, err := sql.Open("sqlite", dsn)
+	// A raw path is the most portable DSN for the pure-Go driver (no fragile
+	// file: URI parsing of Windows paths). PRAGMAs are applied explicitly below.
+	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
-	// One connection => every operation is serialised. See the type doc above.
+	// One connection => every operation is serialised (trivially correct
+	// concurrency; see the type doc). Keeping it alive indefinitely means the
+	// per-connection PRAGMAs we set below stay in effect for the process life.
 	db.SetMaxOpenConns(1)
+	db.SetConnMaxLifetime(0)
+	db.SetConnMaxIdleTime(0)
 
-	if _, err := db.ExecContext(context.Background(), schemaSQL); err != nil {
+	ctx := context.Background()
+	for _, p := range durabilityPragmas {
+		if _, err := db.ExecContext(ctx, p); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("apply pragma %q: %w", p, err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, schemaSQL); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("apply schema: %w", err)
 	}
