@@ -1,0 +1,16 @@
+# SQLite is embedded, so there is no second container here. Compose exists only
+# to run the service with a durable named volume so currency state survives a
+# container restart (and a kill -9 of the process inside it).
+services:
+  economy:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      DB_PATH: /data/economy.db
+    volumes:
+      - economy-data:/data
+    restart: unless-stopped
+
+volumes:
+  economy-data:
